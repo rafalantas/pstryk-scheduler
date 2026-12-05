@@ -243,14 +243,17 @@ def main() -> None:
                     due = due.replace(tzinfo=UTC)
                 if now.astimezone(UTC) < due.astimezone(UTC):
                     continue
+                retry_at = plan.get("next_retry_at")
+                if retry_at and now < datetime.fromisoformat(retry_at):
+                    continue
                 if dry_run:
-                    logging.warning(
-                        "DRY RUN: would send Homebridge ON for %s at %s Warsaw (price %.6f)",
-                        day_key, plan["hour"], plan["price"],
-                    )
-                    plan["status"] = "dry_run"
-                    plan["completed_at"] = now.isoformat()
-                    state_store.save(state)
+                    if not plan.get("dry_run_logged"):
+                        logging.warning(
+                            "DRY RUN: would send Homebridge ON for %s at %s Warsaw (price %.6f); plan remains pending",
+                            day_key, plan["hour"], plan["price"],
+                        )
+                        plan["dry_run_logged"] = True
+                        state_store.save(state)
                     continue
                 plan["attempts"] = int(plan.get("attempts", 0)) + 1
                 plan["last_attempt_at"] = now.isoformat()
