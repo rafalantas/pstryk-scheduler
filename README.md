@@ -15,13 +15,28 @@ A lightweight weekend electricity-price scheduler for a Raspberry Pi. It fetches
 - Pending plans and retry metadata survive container restarts. Failed commands are retried.
 - No secrets are stored in the repository or state file.
 
+## GitHub Actions image publishing
+
+Every push to `main` runs unit tests and, if they pass, builds and publishes a multi-architecture image to GitHub Container Registry:
+
+- `ghcr.io/rafalantas/pstryk-scheduler:latest`
+- `ghcr.io/rafalantas/pstryk-scheduler:sha-<short-commit>`
+
+The image supports `linux/amd64` and `linux/arm64` (Raspberry Pi 5). GitHub Actions uses the repository's built-in `GITHUB_TOKEN`; no registry password or other secret needs to be added.
+
+After the first successful workflow run, check the package settings on GitHub and set the container package visibility to **Public** so Portainer can pull it without registry credentials.
+
 ## Portainer deployment
 
-1. Create a new Stack from this repository:
+1. Wait for the GitHub Actions workflow **Build and Push Docker Image** to finish successfully.
+2. Confirm the package `ghcr.io/rafalantas/pstryk-scheduler` is public.
+3. Create a new Stack from this repository:
    `https://github.com/rafalantas/pstryk-scheduler`
-2. Add the environment variables below in Portainer's Stack environment section.
-3. Deploy. The container uses host networking so `127.0.0.1:8581` reaches Homebridge on the Raspberry Pi itself.
-4. Keep `DRY_RUN=true` for the first start. Inspect logs and confirm that the price plan is selected correctly. Set `DRY_RUN=false` only when you are ready to enable real switching, then redeploy the stack.
+4. Add the environment variables below in Portainer's Stack environment section.
+5. Deploy. The stack pulls the prebuilt GHCR image; it does not build the image on the Raspberry Pi. Host networking lets `127.0.0.1:8581` reach Homebridge on the Raspberry Pi itself.
+6. Keep `DRY_RUN=true` for the first start. Inspect logs and confirm that the price plan is selected correctly. Set `DRY_RUN=false` only when you are ready to enable real switching, then redeploy the stack.
+
+When a new commit is pushed to `main`, GitHub Actions publishes an updated `latest` image. In Portainer, use **Pull and redeploy** (or redeploy with image pulling enabled) to update the running container.
 
 ### Required environment variables
 
