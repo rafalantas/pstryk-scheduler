@@ -1,6 +1,7 @@
 services:
   pstryk-scheduler:
-    build: .
+    image: ghcr.io/rafalantas/pstryk-scheduler:latest
+    pull_policy: always
     container_name: pstryk-scheduler
     network_mode: host
     restart: unless-stopped
