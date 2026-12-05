@@ -1,0 +1,29 @@
+services:
+  pstryk-scheduler:
+    build: .
+    container_name: pstryk-scheduler
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      PSTRYK_API_KEY: ${PSTRYK_API_KEY}
+      HOMEBRIDGE_URL: ${HOMEBRIDGE_URL:-http://127.0.0.1:8581}
+      HOMEBRIDGE_USERNAME: ${HOMEBRIDGE_USERNAME}
+      HOMEBRIDGE_PASSWORD: ${HOMEBRIDGE_PASSWORD}
+      HOMEBRIDGE_ACCESSORY_ID: ${HOMEBRIDGE_ACCESSORY_ID}
+      STATE_PATH: /data/state.json
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DRY_RUN: ${DRY_RUN:-true}
+      POLL_SECONDS: ${POLL_SECONDS:-20}
+      FETCH_HOUR: ${FETCH_HOUR:-14}
+      FETCH_MINUTE: ${FETCH_MINUTE:-30}
+      RETRY_SECONDS: ${RETRY_SECONDS:-60}
+    volumes:
+      - pstryk_scheduler_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  pstryk_scheduler_data:
