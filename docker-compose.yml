@@ -20,6 +20,8 @@ services:
       FETCH_HOUR: ${FETCH_HOUR:-14}
       FETCH_MINUTE: ${FETCH_MINUTE:-30}
       RETRY_SECONDS: ${RETRY_SECONDS:-60}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      DISCORD_ALERT_WEBHOOK_URL: ${DISCORD_ALERT_WEBHOOK_URL:-}
     volumes:
       - pstryk_scheduler_data:/data
     read_only: true
