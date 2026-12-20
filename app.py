@@ -66,6 +66,94 @@ def choose_cheapest(frames: list[dict]) -> dict:
     }
 
 
+WEEKDAYS_PL = ["poniedzia\u0142ek", "wtorek", "\u015broda", "czwartek", "pi\u0105tek", "sobota", "niedziela"]
+USER_AGENT = "pstryk-scheduler/1.0"
+
+
+def pl(value: float, digits: int = 2) -> str:
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
+def price_frames(frames: list[dict]) -> list[tuple[datetime, float]]:
+    """Hourly (local start, full_price) pairs sorted by time; frames without a valid price are skipped."""
+    result = []
+    for frame in frames:
+        price = ((frame.get("metrics") or {}).get("pricing") or {}).get("full_price")
+        try:
+            value = float(price)
+            start = datetime.fromisoformat(frame["start"].replace("Z", "+00:00"))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        result.append((start.astimezone(WARSAW), value))
+    return sorted(result, key=lambda item: item[0])
+
+
+def best_window(prices: list[tuple[datetime, float]], hours: int = 3, expensive: bool = False):
+    """Cheapest (or most expensive) run of consecutive hours: (start, end, average) or None."""
+    if len(prices) < hours:
+        return None
+    best = None
+    for index in range(len(prices) - hours + 1):
+        chunk = prices[index:index + hours]
+        average = sum(price for _, price in chunk) / hours
+        key = -average if expensive else average
+        if best is None or key < best[0]:
+            best = (key, chunk[0][0], chunk[-1][0] + timedelta(hours=1), average)
+    return best[1], best[2], best[3]
+
+
+def summarize_prices(day: date, prices: list[tuple[datetime, float]], plan: dict | None = None) -> str:
+    """Polish Discord message with tomorrow's hourly prices and the recommended cheap window."""
+    cheapest = min(prices, key=lambda item: (item[1], item[0]))
+    priciest = max(prices, key=lambda item: (item[1], -item[0].timestamp()))
+    average = sum(price for _, price in prices) / len(prices)
+    lines = [
+        f"\U0001F4B0 **Ceny pr\u0105du na jutro, {WEEKDAYS_PL[day.weekday()]} {day.strftime('%d.%m.%Y')}** (z\u0142/kWh brutto)",
+        f"Najtaniej {cheapest[0].strftime('%H:%M')} \u2013 {pl(cheapest[1])}, najdro\u017cej {priciest[0].strftime('%H:%M')} \u2013 {pl(priciest[1])}, \u015brednio {pl(average)}.",
+    ]
+    low = best_window(prices, 3)
+    high = best_window(prices, 3, expensive=True)
+    if low:
+        lines.append(f"\U0001F7E2 Najta\u0144sze 3 godziny pod rz\u0105d: {low[0].strftime('%H:%M')}\u2013{low[1].strftime('%H:%M')} (\u015br. {pl(low[2])}). Dobry czas na pralk\u0119, bojler, \u0142adowanie.")
+    if high:
+        lines.append(f"\U0001F534 Szczyt cenowy: {high[0].strftime('%H:%M')}\u2013{high[1].strftime('%H:%M')} (\u015br. {pl(high[2])}).")
+    if plan and plan.get("hour"):
+        lines.append(f"\U0001F50C Gniazdko w\u0142\u0105czy si\u0119 o {plan['hour']} (najta\u0144sza godzina).")
+    return "\n".join(lines)
+
+
+class Notifier:
+    """Optional Discord webhooks; every failure is logged and swallowed so scheduling is never affected."""
+
+    def __init__(self, url: str = "", alert_url: str = ""):
+        self.url = url if url.startswith("https://") else ""
+        self.alert_url = alert_url if alert_url.startswith("https://") else ""
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url)
+
+    @staticmethod
+    def _post(url: str, text: str) -> bool:
+        try:
+            response = requests.post(
+                url, json={"content": text[:1900]}, headers={"User-Agent": USER_AGENT}, timeout=10,
+            )
+            return response.status_code < 300
+        except Exception:
+            logging.exception("Discord webhook failed")
+            return False
+
+    def send(self, text: str) -> bool:
+        return self.enabled and self._post(self.url, text)
+
+    def alert(self, text: str) -> bool:
+        target = self.alert_url or self.url
+        return bool(target) and self._post(target, text)
+
+
 class JsonState:
     def __init__(self, path: str):
         self.path = Path(path)
@@ -106,8 +194,12 @@ class JsonState:
 class Pstryk:
     def __init__(self, api_key: str):
         self.api_key = api_key
+        self._cache: dict[date, list[dict]] = {}
 
-    def cheapest_for(self, day: date) -> dict:
+    def frames_for(self, day: date) -> list[dict]:
+        """Hourly frames for a local day; one API call per day even if plan and summary both need it."""
+        if day in self._cache:
+            return self._cache[day]
         start, end, expected = local_day_window(day)
         response = requests.get(
             API_URL,
@@ -127,6 +219,11 @@ class Pstryk:
             raise ValueError(
                 f"Expected {expected} hourly frames for {day} in Europe/Warsaw, got {len(frames)}"
             )
+        self._cache = {day: frames}
+        return frames
+
+    def cheapest_for(self, day: date) -> dict:
+        frames = self.frames_for(day)
         result = choose_cheapest(frames)
         result.pop("frame", None)
         result["frames_received"] = len(frames)
@@ -192,6 +289,8 @@ def main() -> None:
     fetch_minute = int(env("FETCH_MINUTE", "30"))
     retry_seconds = max(10, int(env("RETRY_SECONDS", "60")))
     pstryk = Pstryk(api_key)
+    notifier = Notifier(env("DISCORD_WEBHOOK_URL"), env("DISCORD_ALERT_WEBHOOK_URL"))
+    summary_retry_at = 0.0
     stopping = False
 
     def stop(_signum, _frame):
@@ -200,7 +299,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    logging.info("Pstryk Scheduler started; timezone=Europe/Warsaw; dry_run=%s", dry_run)
+    logging.info("Pstryk Scheduler started; timezone=Europe/Warsaw; dry_run=%s; discord=%s", dry_run, notifier.enabled)
 
     while not stopping:
         now = datetime.now(WARSAW)
@@ -231,6 +330,24 @@ def main() -> None:
             except Exception:
                 logging.exception("Could not fetch/save prices for %s; will retry", target)
 
+        # Daily price summary for tomorrow (only when a Discord webhook is configured).
+        if notifier.enabled and (now.hour, now.minute) >= (fetch_hour, fetch_minute) and time.monotonic() >= summary_retry_at:
+            tomorrow = now.date() + timedelta(days=1)
+            summaries = state.setdefault("summaries", {})
+            if tomorrow.isoformat() not in summaries:
+                try:
+                    prices = price_frames(pstryk.frames_for(tomorrow))
+                    if prices and notifier.send(summarize_prices(tomorrow, prices, plans.get(tomorrow.isoformat()))):
+                        summaries[tomorrow.isoformat()] = now.isoformat()
+                        for old in sorted(summaries)[:-14]:
+                            summaries.pop(old, None)
+                        state_store.save(state)
+                    else:
+                        summary_retry_at = time.monotonic() + retry_seconds
+                except Exception:
+                    logging.exception("Could not build/send the price summary for %s; will retry", tomorrow)
+                    summary_retry_at = time.monotonic() + retry_seconds
+
         # Execute any due plan, including one recovered after a container/RPi restart.
         state = state_store.load()
         plans = state.setdefault("plans", {})
@@ -254,6 +371,7 @@ def main() -> None:
                         )
                         plan["dry_run_logged"] = True
                         state_store.save(state)
+                        notifier.send(f"\U0001F9EA DRY RUN: o {plan['hour']} w\u0142\u0105czy\u0142bym gniazdko (cena {pl(plan['price'])} z\u0142/kWh). Prze\u0142\u0105czanie jest wy\u0142\u0105czone.")
                     continue
                 plan["attempts"] = int(plan.get("attempts", 0)) + 1
                 plan["last_attempt_at"] = now.isoformat()
@@ -265,11 +383,16 @@ def main() -> None:
                 plan["last_error"] = None
                 state_store.save(state)
                 logging.info("Homebridge confirmed ON command for %s", day_key)
+                notifier.send(f"\U0001F50C Gniazdko w\u0142\u0105czone ({plan['hour']}, {pl(plan['price'])} z\u0142/kWh).")
             except Exception as exc:
                 plan["last_error"] = str(exc)[:500]
                 plan["next_retry_at"] = (datetime.now(WARSAW) + timedelta(seconds=retry_seconds)).isoformat()
                 state_store.save(state)
                 logging.exception("Execution failed for %s; retrying in %ss", day_key, retry_seconds)
+                if int(plan.get("attempts", 0)) >= 3 and not plan.get("alerted"):
+                    plan["alerted"] = True
+                    state_store.save(state)
+                    notifier.alert(f"\U0001F534 Nie uda\u0142o si\u0119 w\u0142\u0105czy\u0107 gniazdka na {day_key} po {plan['attempts']} pr\u00f3bach: {plan['last_error'][:300]}")
 
         time.sleep(poll_seconds)
 

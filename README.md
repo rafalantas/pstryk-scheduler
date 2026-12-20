@@ -58,6 +58,8 @@ When a new commit is pushed to `main`, GitHub Actions publishes an updated `late
 | `DRY_RUN` | `true` | Log planned action but do not switch the plug |
 | `POLL_SECONDS` | `20` | Scheduler polling interval |
 | `FETCH_HOUR` | `14` | Price fetch hour in Warsaw time |
+| `DISCORD_WEBHOOK_URL` | empty | Discord webhook (https). When set, the scheduler posts a Polish price summary for tomorrow every day after the fetch time (cheapest/priciest hour, average, cheapest and peak 3-hour windows, planned socket hour), plus a note when the plug is switched on (or would be, in `DRY_RUN`). Disabled when empty; no extra API calls are made. |
+| `DISCORD_ALERT_WEBHOOK_URL` | empty | Optional separate webhook for a one-off error alert when switching fails 3 times. Falls back to `DISCORD_WEBHOOK_URL`. |
 | `FETCH_MINUTE` | `30` | Price fetch minute in Warsaw time |
 | `RETRY_SECONDS` | `60` | Delay after failed Homebridge command |
 
